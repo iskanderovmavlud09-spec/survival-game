@@ -1,0 +1,30 @@
+plugins {
+    id 'com.android.application' version '8.4.0'
+}
+android {
+    namespace 'com.example.survival'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.example.survival'
+        minSdk 31
+        targetSdk 33
+        versionCode 1
+        versionName '0.1'
+    }
+    signingConfigs {
+        debug {
+            storeFile file('../debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+    packagingOptions {
+        jniLibs { useLegacyPackaging true }
+    }
+}
+dependencies {
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.0')
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'androidx.games:games-activity:4.4.0'
+}
