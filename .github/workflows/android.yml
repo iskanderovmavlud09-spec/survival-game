@@ -1,0 +1,205 @@
+name: Android APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Create project files (first run only)
+        run: |
+          if [ -f Cargo.toml ]; then exit 0; fi
+          J=android/app/src/main/java/com/example/survival
+          mkdir -p src "$J"
+
+          cat > Cargo.toml <<'EOF'
+          [package]
+          name = "survival"
+          version = "0.1.0"
+          edition = "2024"
+
+          [lib]
+          crate-type = ["cdylib"]
+
+          [dependencies]
+          bevy = { version = "=0.20.1", features = ["android-game-activity"] }
+
+          [profile.release]
+          strip = true
+          EOF
+
+          cat > src/lib.rs <<'EOF'
+          use bevy::prelude::*;
+
+          #[derive(Component)]
+          struct Cube;
+
+          #[bevy_main]
+          fn main() {
+              App::new()
+                  .add_plugins(DefaultPlugins)
+                  .add_systems(Startup, setup)
+                  .add_systems(Update, spin)
+                  .run();
+          }
+
+          fn setup(
+              mut commands: Commands,
+              mut meshes: ResMut<Assets<Mesh>>,
+              mut materials: ResMut<Assets<StandardMaterial>>,
+          ) {
+              commands.spawn((
+                  Cube,
+                  Mesh3d(meshes.add(Cuboid::new(1.5, 1.5, 1.5))),
+                  MeshMaterial3d(materials.add(Color::srgb(0.9, 0.5, 0.1))),
+              ));
+              commands.spawn((
+                  DirectionalLight::default(),
+                  Transform::from_xyz(3.0, 5.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
+              ));
+              commands.spawn((
+                  Camera3d::default(),
+                  // MSAA вызывает вылеты на части Android-устройств
+                  Msaa::Off,
+                  Transform::from_xyz(2.5, 2.5, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
+              ));
+          }
+
+          fn spin(time: Res<Time>, mut cubes: Query<&mut Transform, With<Cube>>) {
+              for mut transform in &mut cubes {
+                  transform.rotate_y(time.delta_secs());
+              }
+          }
+          EOF
+
+          cat > android/settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = 'survival'
+          include ':app'
+          EOF
+
+          cat > android/gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g
+          EOF
+
+          cat > android/app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.4.0'
+          }
+          android {
+              namespace 'com.example.survival'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.example.survival'
+                  minSdk 31
+                  targetSdk 33
+                  versionCode 1
+                  versionName '0.1'
+              }
+              signingConfigs {
+                  debug {
+                      storeFile file('../debug.keystore')
+                      storePassword 'android'
+                      keyAlias 'androiddebugkey'
+                      keyPassword 'android'
+                  }
+              }
+              packagingOptions {
+                  jniLibs { useLegacyPackaging true }
+              }
+          }
+          dependencies {
+              implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.0')
+              implementation 'androidx.appcompat:appcompat:1.6.1'
+              implementation 'androidx.games:games-activity:4.4.0'
+          }
+          EOF
+
+          cat > android/app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="Survival"
+                  android:theme="@style/Theme.AppCompat.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode">
+                      <meta-data android:name="android.app.lib_name" android:value="survival" />
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > "$J/MainActivity.java" <<'EOF'
+          package com.example.survival;
+
+          import com.google.androidgamesdk.GameActivity;
+
+          public class MainActivity extends GameActivity {
+              static {
+                  System.loadLibrary("survival");
+              }
+          }
+          EOF
+
+          printf 'target/\nandroid/.gradle/\nandroid/app/build/\nandroid/app/src/main/jniLibs/\n' > .gitignore
+
+          # Тестовый ключ подписи. Для настоящего релиза нужен другой, секретный.
+          keytool -genkeypair -keystore android/debug.keystore -storepass android \
+            -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
+            -validity 10000 -dname "CN=Survival Debug"
+
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add Cargo.toml src android .gitignore
+          git commit -m "Create project files"
+          git push
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.6'
+
+      - name: Build Rust library
+        run: |
+          cargo install cargo-ndk --version ^4 --locked
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          OUT=android/app/src/main/jniLibs
+          cargo ndk -t arm64-v8a -P 31 -o "$OUT" build --release
+          cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$OUT/arm64-v8a/"
+
+      - name: Build APK
+        run: |
+          gradle -p android assembleDebug
+          cp android/app/build/outputs/apk/debug/app-debug.apk survival.apk
+
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "build-${{ github.run_number }}-${{ github.run_attempt }}" survival.apk --title "Build ${{ github.run_number }}" --notes "Test APK"
